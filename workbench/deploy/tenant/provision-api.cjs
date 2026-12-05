@@ -150,13 +150,19 @@ function readUsers() {
   }
 }
 
-function writeUsers(users) {
-  fs.writeFileSync(USERS, JSON.stringify(users, null, 2));
+function writeJsonAtomic(file, value) {
+  const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
+  fs.writeFileSync(tmp, JSON.stringify(value, null, 2));
   try {
-    fs.chmodSync(USERS, 0o600);
+    fs.chmodSync(tmp, 0o600);
   } catch {
     // best effort; the tenant directory is already root-only
   }
+  fs.renameSync(tmp, file);
+}
+
+function writeUsers(users) {
+  writeJsonAtomic(USERS, users);
 }
 
 function sameHash(a, b) {
@@ -168,13 +174,21 @@ function sameHash(a, b) {
 function allow(buckets, ip, limit, windowMs) {
   const now = Date.now();
   const bucket = buckets.get(ip);
+  let ok = true;
   if (!bucket || now - bucket.start > windowMs) {
     buckets.set(ip, { start: now, count: 1 });
-    return true;
+  } else if (bucket.count >= limit) {
+    ok = false;
+  } else {
+    bucket.count += 1;
   }
-  if (bucket.count >= limit) return false;
-  bucket.count += 1;
-  return true;
+  // Bound memory if a botnet rotates source addresses.
+  if (buckets.size > 5000) {
+    for (const [key, value] of buckets) {
+      if (now - value.start > windowMs) buckets.delete(key);
+    }
+  }
+  return ok;
 }
 
 function remoteIp(req) {
@@ -194,12 +208,7 @@ function readRegistry() {
 }
 
 function writeRegistry(registry) {
-  fs.writeFileSync(REGISTRY, JSON.stringify(registry, null, 2));
-  try {
-    fs.chmodSync(REGISTRY, 0o600);
-  } catch {
-    // best effort
-  }
+  writeJsonAtomic(REGISTRY, registry);
 }
 
 const server = http.createServer(async (req, res) => {
